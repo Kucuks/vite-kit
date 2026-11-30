@@ -79,10 +79,20 @@ try {
     join(projectRoot, 'src/app.service.ts'),
     [
       "import { Injectable } from '@nestjs/common'",
+      "import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose'",
+      '',
+      "type Status = 'pending' | 'complete'",
+      '@Schema()',
+      'class Fields {',
+      "  @Prop({ enum: ['pending', 'complete'] }) status!: Status",
+      '}',
+      'const schema = SchemaFactory.createForClass(Fields)',
       '',
       '@Injectable()',
       'export class AppService {',
       '  health() {',
+      "    if (Reflect.getMetadata('design:type', Fields.prototype, 'status') !== String ||",
+      "        schema.path('status').instance !== 'String') throw new Error('Incorrect status metadata')",
       "    return { ok: true, source: 'vite-link-smoke' }",
       '  }',
       '}',
@@ -157,6 +167,8 @@ try {
       '@nestjs/common@^11.1.27',
       '@nestjs/core@^11.1.27',
       '@nestjs/platform-fastify@^11.1.27',
+      '@nestjs/mongoose@^11.0.4',
+      'mongoose@^9.8.1',
       'reflect-metadata@^0.2.2',
       'rxjs@^7.8.2',
       `typescript@${typescriptVersion}`,
@@ -187,7 +199,11 @@ try {
   await verifyServer(projectRoot, port, 'managed CLI build')
 
   await rm(join(projectRoot, 'dist'), { recursive: true, force: true })
-  await run('npm', ['exec', '--', 'vite', 'build'], projectRoot)
+  await run(
+    process.execPath,
+    [join(projectRoot, 'node_modules/vite/bin/vite.js'), 'build'],
+    projectRoot,
+  )
   const directBuild = await readFile(join(projectRoot, 'dist/main.cjs'), 'utf8')
   if (
     !directBuild.includes('__decorate') ||
@@ -198,6 +214,10 @@ try {
   }
   await verifyServer(projectRoot, port, 'direct Vite build')
 
+  if (process.env.VITE_LINK_SMOKE_BUN === '1') {
+    await verifyBunMaintenance(projectRoot)
+  }
+
   console.log(`[smoke] real Nest CLI/direct-build/start/HTTP checks passed on port ${port}`)
 } finally {
   if (process.env.VITE_LINK_KEEP_SMOKE === '1') {
@@ -205,6 +225,54 @@ try {
   } else {
     await rm(tempRoot, { recursive: true, force: true })
   }
+}
+
+async function verifyBunMaintenance(fixtureRoot: string): Promise<void> {
+  await writeFile(
+    join(fixtureRoot, 'src/maintenance.ts'),
+    `import { AppService } from './app.service'
+function run(): boolean {
+  return new AppService().health().ok
+}
+if (!run()) throw new Error('Unexpected maintenance result')
+`,
+  )
+  await writeFile(
+    join(fixtureRoot, 'build-maintenance.ts'),
+    `import { readFile } from 'node:fs/promises'
+import { createNestTypeScriptTransformPlugin } from 'vite-link/nest'
+
+const entry = 'src/maintenance.ts'
+const plugin = createNestTypeScriptTransformPlugin({ entry })
+const transform = typeof plugin.transform === 'function' ? plugin.transform : plugin.transform.handler
+const result = await Bun.build({
+  entrypoints: [entry],
+  naming: 'maintenance.cjs',
+  outdir: 'dist',
+  target: 'node',
+  format: 'cjs',
+  packages: 'external',
+  plugins: [{
+    name: 'nest-transform',
+    setup(build) {
+      build.onLoad({ filter: /\\.ts$/ }, async ({ path }) => {
+        const output = await transform(await readFile(path, 'utf8'), path)
+        if (output) return { contents: output.code, loader: 'js' }
+      })
+    },
+  }],
+})
+if (!result.success) throw new AggregateError(result.logs, 'Bun maintenance build failed')
+`,
+  )
+  await run('bun', ['build-maintenance.ts'], fixtureRoot)
+  const outputFile = join(fixtureRoot, 'dist/maintenance.cjs')
+  const output = await readFile(outputFile, 'utf8')
+  if (output.includes('@oxc-project/runtime')) {
+    throw new Error('Bun maintenance output imports external decorator helpers')
+  }
+  await run(process.execPath, [outputFile], fixtureRoot)
+  console.log('[smoke] Bun maintenance build and Node metadata checks passed')
 }
 
 async function verifyServer(
@@ -248,11 +316,15 @@ async function verifyServer(
 
 async function run(command: string, args: string[], cwd: string): Promise<void> {
   await new Promise<void>((resolvePromise, reject) => {
-    const isWindowsNpm = process.platform === 'win32' && command === 'npm'
-    const executable = isWindowsNpm ? process.execPath : command
-    const executableArgs = isWindowsNpm
-      ? [join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'), ...args]
-      : args
+    const npmCli =
+      command === 'npm'
+        ? (process.env.npm_execpath ??
+          (process.platform === 'win32'
+            ? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+            : undefined))
+        : undefined
+    const executable = npmCli ? process.execPath : command
+    const executableArgs = npmCli ? [npmCli, ...args] : args
     const child = spawn(executable, executableArgs, {
       cwd,
       stdio: 'inherit',

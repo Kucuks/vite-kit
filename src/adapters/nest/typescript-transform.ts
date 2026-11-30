@@ -1,13 +1,12 @@
-import { basename, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import ts from 'typescript'
-import { transformWithOxc, type Plugin } from 'vite'
+import type { Plugin } from 'vite'
 import { resolveViteLinkConfig } from '../../config/defaults'
 import { toPosixPath } from '../../core/fs'
 import { getCompilerOptions } from '../../core/tsconfig'
 import type { ResolvedViteLinkConfig, ViteLinkOptions } from '../../types'
 
 const TS_FILE_RE = /\.(?:[cm]?ts)$/
-const POSSIBLE_DECORATOR_RE = /(?:^|[^'"`\w])@/
 const REFLECT_METADATA_RE =
   /(?:import\s+['"]reflect-metadata['"]|from\s+['"]reflect-metadata['"]|require\(['"]reflect-metadata['"]\))/
 
@@ -15,16 +14,11 @@ export function createNestTypeScriptTransformPlugin(
   options: ViteLinkOptions | ResolvedViteLinkConfig,
 ): Plugin {
   let resolved = isResolvedConfig(options) ? Promise.resolve(options) : undefined
-  let emitDecoratorMetadata = false
-  let emitSourceMap = true
-  let target: string | string[] | undefined
+  let compilerOptions: ts.CompilerOptions | undefined
   let entryId: string | undefined
   let entryBasename: string | undefined
-  let prepared = false
-  let nativeOxcEnabled = false
 
   const prepare = async (viteRoot?: string, viteMode?: string) => {
-    if (prepared) return
     const root = options.root ?? viteRoot
     resolved ??= resolveViteLinkConfig(
       {
@@ -35,35 +29,18 @@ export function createNestTypeScriptTransformPlugin(
       viteMode ?? 'production',
     )
     const config = await resolved
-    const rawOptions = getCompilerOptions(config.tsconfigRaw)
-    emitDecoratorMetadata = rawOptions.emitDecoratorMetadata === true
-    emitSourceMap = Boolean(config.build.sourcemap)
-    target = config.build.target
+    compilerOptions ??= createCompilerOptions(config)
     entryId = normalizeId(config.entry)
     entryBasename = basename(entryId)
-    prepared = true
+    return compilerOptions
   }
 
   return {
     name: 'vite-link:nest-typescript-decorators',
     enforce: 'pre',
 
-    async config(userConfig, env) {
-      await prepare(userConfig.root, env.mode)
-      if (userConfig.oxc === false) return
-      return {
-        oxc: {
-          decorator: {
-            legacy: true,
-            emitDecoratorMetadata,
-          },
-        },
-      }
-    },
-
     async configResolved(config) {
       await prepare(config.root, config.mode)
-      nativeOxcEnabled = config.oxc !== false
     },
 
     async transform(code, id) {
@@ -72,44 +49,41 @@ export function createNestTypeScriptTransformPlugin(
       if (cleanId.endsWith('.d.ts')) return null
       if (cleanId.includes('/node_modules/') || cleanId.includes('\\node_modules\\')) return null
 
-      if (!prepared) await prepare()
+      const transpileOptions = compilerOptions ?? (await prepare())
       const isEntry = Boolean(
         entryBasename && cleanId.endsWith(entryBasename) && normalizeId(cleanId) === entryId,
       )
 
-      if (nativeOxcEnabled) {
-        if (!isEntry) return null
-        const updated = maybePrependReflectMetadata(code, code, true)
-        return updated === code ? null : { code: updated, map: null }
-      }
-
-      const hasDecorator =
-        code.includes('@') && POSSIBLE_DECORATOR_RE.test(code) && hasDecoratorToken(code)
-
-      if (!isEntry && !hasDecorator) {
+      if (!isEntry && (!code.includes('@') || !hasDecoratorToken(code))) {
         return null
       }
 
-      if (isEntry && !hasDecorator) {
-        return {
-          code: maybePrependReflectMetadata(code, code, true),
-          map: null,
-        }
-      }
-
-      const result = await transformWithOxc(code, cleanId, {
-        decorator: {
-          legacy: true,
-          emitDecoratorMetadata,
-        },
-        ...(target ? { target } : {}),
-        sourcemap: emitSourceMap,
+      // Standalone consumers pass any transformed module to a JavaScript loader.
+      // TypeScript emits metadata for local aliases and keeps decorator helpers inline.
+      const result = ts.transpileModule(code, {
+        fileName: cleanId,
+        compilerOptions: transpileOptions,
+        reportDiagnostics: true,
       })
-
-      return {
-        code: maybePrependReflectMetadata(result.code, code, isEntry),
-        map: emitSourceMap ? (result.map ?? null) : null,
+      const syntaxErrors = (result.diagnostics ?? []).filter(
+        (diagnostic) => diagnostic.file && diagnostic.category === ts.DiagnosticCategory.Error,
+      )
+      if (syntaxErrors.length > 0) {
+        throw new Error(
+          ts.formatDiagnostics(syntaxErrors, {
+            getCanonicalFileName: (fileName) => fileName,
+            getCurrentDirectory: () => '',
+            getNewLine: () => '\n',
+          }),
+        )
       }
+
+      const output = maybePrependReflectMetadata(result.outputText, isEntry)
+      const map = result.sourceMapText
+        ? (JSON.parse(result.sourceMapText) as { mappings: string })
+        : null
+      if (map && output !== result.outputText) map.mappings = `;${map.mappings}`
+      return { code: output, map }
     },
   }
 }
@@ -128,9 +102,29 @@ function isResolvedConfig(
   return 'originalOptions' in value && 'packageJson' in value
 }
 
-function maybePrependReflectMetadata(output: string, input: string, isEntry: boolean): string {
-  if (!isEntry) return output
-  if (hasReflectMetadataBeforeNest(input) || hasReflectMetadataBeforeNest(output)) return output
+function createCompilerOptions(config: ResolvedViteLinkConfig): ts.CompilerOptions {
+  const rawOptions = getCompilerOptions(config.tsconfigRaw)
+  const { options } = ts.convertCompilerOptionsFromJson(
+    rawOptions,
+    dirname(config.tsconfig),
+    config.tsconfig,
+  )
+  return {
+    ...options,
+    module: ts.ModuleKind.ESNext,
+    sourceMap: Boolean(config.build.sourcemap),
+    inlineSourceMap: false,
+    inlineSources: Boolean(config.build.sourcemap),
+    noEmitHelpers: false,
+    importHelpers: false,
+    isolatedModules: true,
+    experimentalDecorators: true,
+    emitDecoratorMetadata: rawOptions.emitDecoratorMetadata === true,
+  }
+}
+
+function maybePrependReflectMetadata(output: string, isEntry: boolean): string {
+  if (!isEntry || hasReflectMetadataBeforeNest(output)) return output
   return `import 'reflect-metadata';\n${output}`
 }
 

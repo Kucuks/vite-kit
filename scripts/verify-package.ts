@@ -2,27 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { inspectPackedContent } from './package-content'
+import { inspectPackedContent, readPackResult } from './package-content'
 
 interface PackageManifest {
   name?: string
   private?: boolean
   files?: string[]
   publishConfig?: { access?: string; registry?: string }
-}
-
-interface PackedFile {
-  path: string
-  size: number
-}
-
-interface PackResult {
-  filename: string
-  name: string
-  version: string
-  size: number
-  unpackedSize: number
-  files: PackedFile[]
 }
 
 const inspectionRoot = mkdtempSync(join(tmpdir(), 'vite-link-package-inspection-'))
@@ -50,57 +36,53 @@ function verifyPackage(packRoot: string): void {
   }
 
   const output = runNpm(['pack', '--ignore-scripts', '--pack-destination', packRoot, '--json'])
-  const [packed] = JSON.parse(output) as PackResult[]
-  if (!packed) errors.push('npm did not return a package inspection result')
+  const packed = readPackResult(output, 'vite-link')
+  const paths = new Set(packed.files.map((file) => file.path))
+  const required = [
+    'package.json',
+    'README.md',
+    'LICENSE',
+    'docs/ADAPTERS.md',
+    'docs/ARCHITECTURE.md',
+    'docs/CONFIGURATION.md',
+    'dist/index.js',
+    'dist/index.cjs',
+    'dist/index.d.ts',
+    'dist/index.d.cts',
+    'dist/plugin.js',
+    'dist/plugin.cjs',
+    'dist/nest.js',
+    'dist/nest.cjs',
+    'dist/runtime.js',
+    'dist/runtime.cjs',
+    'dist/cli/bin.js',
+  ]
 
-  if (packed) {
-    const paths = new Set(packed.files.map((file) => file.path))
-    const required = [
-      'package.json',
-      'README.md',
-      'LICENSE',
-      'docs/ADAPTERS.md',
-      'docs/ARCHITECTURE.md',
-      'docs/CONFIGURATION.md',
-      'dist/index.js',
-      'dist/index.cjs',
-      'dist/index.d.ts',
-      'dist/index.d.cts',
-      'dist/plugin.js',
-      'dist/plugin.cjs',
-      'dist/nest.js',
-      'dist/nest.cjs',
-      'dist/runtime.js',
-      'dist/runtime.cjs',
-      'dist/cli/bin.js',
-    ]
+  for (const path of required) {
+    if (!paths.has(path)) errors.push(`packed artifact is missing ${path}`)
+  }
 
-    for (const path of required) {
-      if (!paths.has(path)) errors.push(`packed artifact is missing ${path}`)
+  for (const path of paths) {
+    const content = execFileSync(
+      'tar',
+      ['-xOf', join(packRoot, packed.filename), `package/${path}`],
+      { encoding: 'utf8', maxBuffer: 2_000_000 },
+    )
+    errors.push(...inspectPackedContent(path, content))
+    if (
+      !['package.json', 'README.md', 'LICENSE'].includes(path) &&
+      !path.startsWith('dist/') &&
+      !publicDocs.includes(path)
+    ) {
+      errors.push(`unexpected file in npm package: ${path}`)
     }
+  }
 
-    for (const path of paths) {
-      const content = execFileSync(
-        'tar',
-        ['-xOf', join(packRoot, packed.filename), `package/${path}`],
-        { encoding: 'utf8', maxBuffer: 2_000_000 },
-      )
-      errors.push(...inspectPackedContent(path, content))
-      if (
-        !['package.json', 'README.md', 'LICENSE'].includes(path) &&
-        !path.startsWith('dist/') &&
-        !publicDocs.includes(path)
-      ) {
-        errors.push(`unexpected file in npm package: ${path}`)
-      }
-    }
-
-    if (packed.files.length > 100)
-      errors.push(`package contains too many files: ${packed.files.length}`)
-    if (packed.size > 250_000) errors.push(`compressed package exceeds 250 kB: ${packed.size}`)
-    if (packed.unpackedSize > 1_000_000) {
-      errors.push(`unpacked package exceeds 1 MB: ${packed.unpackedSize}`)
-    }
+  if (packed.files.length > 100)
+    errors.push(`package contains too many files: ${packed.files.length}`)
+  if (packed.size > 250_000) errors.push(`compressed package exceeds 250 kB: ${packed.size}`)
+  if (packed.unpackedSize > 1_000_000) {
+    errors.push(`unpacked package exceeds 1 MB: ${packed.unpackedSize}`)
   }
 
   if (errors.length > 0) {
@@ -108,11 +90,14 @@ function verifyPackage(packRoot: string): void {
   }
 
   process.stdout.write(
-    `[vite-link] packed archive inspection passed (${packed?.files.length ?? 0} files, ${packed?.size ?? 0} bytes compressed)\n`,
+    `[vite-link] packed archive inspection passed (${packed.files.length} files, ${packed.size} bytes compressed)\n`,
   )
 }
 
 function runNpm(args: string[]): string {
+  if (process.env.npm_execpath) {
+    return execFileSync(process.execPath, [process.env.npm_execpath, ...args], { encoding: 'utf8' })
+  }
   if (process.platform !== 'win32') {
     return execFileSync('npm', args, { encoding: 'utf8' })
   }

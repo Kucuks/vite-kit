@@ -2,8 +2,31 @@ import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { normalizeSourceMapPaths } from '../scripts/normalize-source-maps'
-import { inspectPackedContent } from '../scripts/package-content'
+import { inspectPackedContent, readPackResult } from '../scripts/package-content'
 import linuxFixture from './fixtures/linux-source-map-paths.json'
+
+describe('npm pack reports', () => {
+  const report = {
+    filename: 'vite-link-0.1.9.tgz',
+    name: 'vite-link',
+    size: 120_000,
+    unpackedSize: 500_000,
+    files: [{ path: 'dist/index.js' }],
+  }
+
+  it.each([[JSON.stringify([report])], [JSON.stringify({ 'vite-link': report })]])(
+    'reads the sole package from %s',
+    (output) => {
+      expect(readPackResult(output, 'vite-link')).toEqual(report)
+    },
+  )
+
+  it('rejects a report for a different package', () => {
+    expect(() =>
+      readPackResult(JSON.stringify({ other: { ...report, name: 'other' } }), 'vite-link'),
+    ).toThrow(/exactly one package named vite-link/)
+  })
+})
 
 describe('published source maps', () => {
   it('checks all 18 real Linux map path records with the packed-archive inspector', () => {

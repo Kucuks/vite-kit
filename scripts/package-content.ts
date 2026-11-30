@@ -20,3 +20,20 @@ export function inspectPackedContent(path: string, content: string): string[] {
   }
   return errors
 }
+interface PackResult {
+  filename: string
+  name: string
+  size: number
+  unpackedSize: number
+  files: { path: string }[]
+}
+
+export function readPackResult(output: string, packageName: string): PackResult {
+  const result = JSON.parse(output) as PackResult[] | Record<string, PackResult>
+  const packages = Array.isArray(result) ? result : Object.values(result)
+  const [packed] = packages
+  if (packages.length !== 1 || packed?.name !== packageName) {
+    throw new Error(`npm pack did not report exactly one package named ${packageName}`)
+  }
+  return packed
+}

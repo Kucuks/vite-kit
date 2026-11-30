@@ -56,9 +56,11 @@ describe('Nest TypeScript transform', () => {
       plugin,
       [
         "import { Injectable } from '@nestjs/common'",
+        "type Status = 'pending' | 'complete'",
         '',
         '@Injectable()',
         'export class ExampleService {',
+        '  @Property() status!: Status',
         '  constructor(private readonly value: String) {}',
         '}',
       ].join('\n'),
@@ -69,6 +71,8 @@ describe('Nest TypeScript transform', () => {
     expect(code).toMatch(/__decorate|_decorate/)
     expect(code).toMatch(/__decorateMetadata|_decorateMetadata|__metadata/)
     expect(code).toContain('design:paramtypes')
+    expect(code).toContain('__metadata("design:type", String)')
+    expect(code).not.toContain('@oxc-project/runtime')
     expect(code).not.toContain('@Injectable()')
   })
 
@@ -85,7 +89,7 @@ describe('Nest TypeScript transform', () => {
     expect(transformed).toBeNull()
   })
 
-  it('injects reflect-metadata before the Nest entry without changing app source', async () => {
+  it('returns JavaScript for a typed, undecorated entry and injects reflect-metadata first', async () => {
     const root = await createFixture()
     const config = await resolveNestViteConfig({ root })
     const plugin = createNestTypeScriptTransformPlugin(config)
@@ -94,7 +98,7 @@ describe('Nest TypeScript transform', () => {
       [
         "import { NestFactory } from '@nestjs/core'",
         "import { AppModule } from './app.module'",
-        'export async function start() {',
+        'export async function start(): Promise<unknown> {',
         '  return NestFactory.create(AppModule)',
         '}',
       ].join('\n'),
@@ -103,6 +107,7 @@ describe('Nest TypeScript transform', () => {
     const code = getTransformedCode(transformed)
 
     expect(code.startsWith("import 'reflect-metadata';\n")).toBe(true)
+    expect(code).not.toContain('Promise<unknown>')
   })
 
   it('does not duplicate an existing reflect-metadata import', async () => {
