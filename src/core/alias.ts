@@ -1,8 +1,26 @@
-import { realpathSync, statSync } from 'node:fs'
-import { dirname, extname, isAbsolute, resolve } from 'node:path'
+import { readdirSync, realpathSync, statSync } from 'node:fs'
+import { basename, dirname, extname, isAbsolute, resolve } from 'node:path'
 import type { Plugin } from 'vite'
 import { toPosixPath } from './fs'
 import { getBaseUrl, getTsconfigPaths } from './tsconfig'
+
+interface TsconfigPathEntry {
+  key: string
+  replacement: string
+  regex?: RegExp
+}
+
+interface DirectoryEntry {
+  name: string
+  isFile: boolean
+  isDirectory: boolean
+  isSymbolicLink: boolean
+}
+
+interface DirectorySnapshot {
+  realDir: string
+  entries: Map<string, DirectoryEntry>
+}
 
 export function createTsconfigPathResolverPlugin(
   tsconfig: Record<string, unknown>,
@@ -10,8 +28,12 @@ export function createTsconfigPathResolverPlugin(
 ): Plugin {
   const paths = getTsconfigPaths(tsconfig)
   const baseUrl = getBaseUrl(tsconfig, tsconfigPath)
-  const cache = new Map<string, string | null>()
-  const entries = Object.entries(paths)
+  const cache = new Map<string, string>()
+  const dirCache = new Map<string, DirectorySnapshot | null>()
+  const unmatchedBareSpecifiers = new Set<string>()
+  let inBuild = false
+
+  const entries: TsconfigPathEntry[] = Object.entries(paths)
     .flatMap(([key, replacements]) => {
       return replacements.map((replacement) => {
         if (key.includes('*')) {
@@ -25,25 +47,58 @@ export function createTsconfigPathResolverPlugin(
         return { key, replacement, regex: undefined }
       })
     })
-    .filter((entry): entry is { key: string; replacement: string; regex?: RegExp } =>
-      Boolean(entry.replacement),
-    )
+    .filter((entry): entry is TsconfigPathEntry => Boolean(entry.replacement))
+
+  const clearCaches = () => {
+    cache.clear()
+    dirCache.clear()
+  }
 
   return {
     name: 'vite-link:module-canonicalizer',
     enforce: 'pre',
+    buildStart() {
+      inBuild = true
+      clearCaches()
+    },
+    buildEnd() {
+      inBuild = false
+    },
+    watchChange() {
+      clearCaches()
+    },
     resolveId(source, importer) {
       const sourceId = stripQuery(source)
+      if (!sourceId || isVirtualId(sourceId)) return null
+      if (unmatchedBareSpecifiers.has(sourceId)) return null
+
       const importerId = importer ? stripQuery(importer) : undefined
       const cacheKey = `${importerId ?? ''}\0${sourceId}`
       const cached = cache.get(cacheKey)
-      if (cached && isFile(cached)) return cached
-      if (cached) cache.delete(cacheKey)
+      if (cached) {
+        if (inBuild || isFile(cached)) return cached
+        cache.delete(cacheKey)
+        dirCache.clear()
+      }
 
-      const resolved =
-        resolveTsconfigPath(sourceId, baseUrl, entries) ??
-        resolveLocalPath(sourceId, importerId) ??
-        null
+      const tsconfigResult = resolveTsconfigPath(sourceId, baseUrl, entries, dirCache, inBuild)
+      if (tsconfigResult.resolved) {
+        if (cache.size >= MODULE_RESOLUTION_CACHE_LIMIT) cache.clear()
+        cache.set(cacheKey, tsconfigResult.resolved)
+        return tsconfigResult.resolved
+      }
+
+      if (isBareSpecifier(sourceId)) {
+        if (!tsconfigResult.matchedPattern) {
+          if (unmatchedBareSpecifiers.size >= MODULE_RESOLUTION_CACHE_LIMIT) {
+            unmatchedBareSpecifiers.clear()
+          }
+          unmatchedBareSpecifiers.add(sourceId)
+        }
+        return null
+      }
+
+      const resolved = resolveLocalPath(sourceId, importerId, dirCache, inBuild) ?? null
 
       if (resolved) {
         if (cache.size >= MODULE_RESOLUTION_CACHE_LIMIT) cache.clear()
@@ -62,76 +117,183 @@ function wildcardPatternToRegexSource(pattern: string, capture: string): string 
   return pattern.split('*').map(escapeRegex).join(capture)
 }
 
-function resolveExistingModule(target: string): string | undefined {
-  const candidates = createModuleCandidates(normalizeDrivePath(target))
+function resolveExistingModule(
+  target: string,
+  dirCache: Map<string, DirectorySnapshot | null>,
+  inBuild: boolean,
+): string | undefined {
+  const normalized = normalizeDrivePath(target)
+  const dir = dirname(normalized)
+  const hadCachedDir = dirCache.has(dir)
+  const resolved = resolveExistingModuleFromCache(normalized, dir, dirCache)
+  if (resolved) return resolved
 
-  for (const candidate of candidates) {
-    if (isFile(candidate)) return canonicalFileId(candidate)
+  // Outside an active Vite build (e.g. direct resolveId calls between file writes),
+  // refresh a previously cached directory on miss so newly created files are discovered.
+  if (!inBuild && hadCachedDir) {
+    dirCache.delete(dir)
+    dirCache.delete(normalized)
+    return resolveExistingModuleFromCache(normalized, dir, dirCache)
   }
 
   return undefined
+}
+
+function resolveExistingModuleFromCache(
+  normalized: string,
+  dir: string,
+  dirCache: Map<string, DirectorySnapshot | null>,
+): string | undefined {
+  const snapshot = getDirectorySnapshot(dir, dirCache)
+  if (!snapshot) return undefined
+
+  const base = basename(normalized)
+  const ext = extname(base)
+
+  const exactEntry = lookupDirectoryEntry(snapshot, base)
+  if (exactEntry) {
+    const exactMatch = resolveDirectoryEntryAsFile(snapshot.realDir, exactEntry)
+    if (exactMatch) return exactMatch
+  }
+
+  const tsCounterpart = jsToTsExtension(ext)
+  if (tsCounterpart) {
+    const counterpartEntry = lookupDirectoryEntry(
+      snapshot,
+      base.slice(0, -ext.length) + tsCounterpart,
+    )
+    if (counterpartEntry) {
+      const match = resolveDirectoryEntryAsFile(snapshot.realDir, counterpartEntry)
+      if (match) return match
+    }
+  }
+
+  if (!MODULE_EXTENSIONS.includes(ext)) {
+    for (const candidateExt of MODULE_EXTENSIONS) {
+      const candidateEntry = lookupDirectoryEntry(snapshot, `${base}${candidateExt}`)
+      if (!candidateEntry) continue
+      const match = resolveDirectoryEntryAsFile(snapshot.realDir, candidateEntry)
+      if (match) return match
+    }
+  }
+
+  if (exactEntry && (exactEntry.isDirectory || exactEntry.isSymbolicLink)) {
+    const subSnapshot = getDirectorySnapshot(normalized, dirCache)
+    if (subSnapshot) {
+      for (const candidateExt of MODULE_EXTENSIONS) {
+        const indexEntry = lookupDirectoryEntry(subSnapshot, `index${candidateExt}`)
+        if (!indexEntry) continue
+        const match = resolveDirectoryEntryAsFile(subSnapshot.realDir, indexEntry)
+        if (match) return match
+      }
+    }
+  }
+
+  return undefined
+}
+
+function getDirectorySnapshot(
+  dir: string,
+  dirCache: Map<string, DirectorySnapshot | null>,
+): DirectorySnapshot | null {
+  const cached = dirCache.get(dir)
+  if (cached !== undefined) return cached
+
+  let snapshot: DirectorySnapshot | null = null
+  try {
+    const realDir = toPosixPath(realpathSync.native(dir))
+    const dirents = readdirSync(realDir, { withFileTypes: true })
+    const entries = new Map<string, DirectoryEntry>()
+    for (const dirent of dirents) {
+      entries.set(normalizeEntryKey(dirent.name), {
+        name: dirent.name,
+        isFile: dirent.isFile(),
+        isDirectory: dirent.isDirectory(),
+        isSymbolicLink: dirent.isSymbolicLink(),
+      })
+    }
+    snapshot = { realDir, entries }
+  } catch {
+    snapshot = null
+  }
+
+  if (dirCache.size >= DIRECTORY_CACHE_LIMIT) dirCache.clear()
+  dirCache.set(dir, snapshot)
+  return snapshot
+}
+
+function lookupDirectoryEntry(
+  snapshot: DirectorySnapshot,
+  name: string,
+): DirectoryEntry | undefined {
+  return snapshot.entries.get(normalizeEntryKey(name))
+}
+
+function resolveDirectoryEntryAsFile(realDir: string, entry: DirectoryEntry): string | undefined {
+  const fullPath = `${realDir}/${entry.name}`
+  if (entry.isFile) return fullPath
+  if (entry.isSymbolicLink && isFile(fullPath)) return canonicalFileId(fullPath)
+  return undefined
+}
+
+function normalizeEntryKey(name: string): string {
+  return IS_CASE_INSENSITIVE_FS ? name.toLowerCase() : name
 }
 
 function resolveTsconfigPath(
   source: string,
   baseUrl: string,
-  entries: Array<{ key: string; replacement: string; regex?: RegExp }>,
-): string | undefined {
-  if (!source || isVirtualId(source)) return undefined
+  entries: TsconfigPathEntry[],
+  dirCache: Map<string, DirectorySnapshot | null>,
+  inBuild: boolean,
+): { resolved: string | undefined; matchedPattern: boolean } {
+  if (!source || isVirtualId(source)) return { resolved: undefined, matchedPattern: false }
 
+  let matchedPattern = false
   for (const entry of entries) {
     if (entry.regex) {
       const match = entry.regex.exec(source)
       if (!match) continue
+      matchedPattern = true
       const replacement = replaceStars(entry.replacement, match.slice(1))
-      const resolved = resolveExistingModule(resolve(baseUrl, replacement))
-      if (resolved) return resolved
+      const resolved = resolveExistingModule(resolve(baseUrl, replacement), dirCache, inBuild)
+      if (resolved) return { resolved, matchedPattern: true }
       continue
     }
 
     if (source !== entry.key) continue
-    const resolved = resolveExistingModule(resolve(baseUrl, entry.replacement))
-    if (resolved) return resolved
+    matchedPattern = true
+    const resolved = resolveExistingModule(resolve(baseUrl, entry.replacement), dirCache, inBuild)
+    if (resolved) return { resolved, matchedPattern: true }
   }
 
-  return undefined
+  return { resolved: undefined, matchedPattern }
 }
 
-function resolveLocalPath(source: string, importer?: string): string | undefined {
+function resolveLocalPath(
+  source: string,
+  importer: string | undefined,
+  dirCache: Map<string, DirectorySnapshot | null>,
+  inBuild: boolean,
+): string | undefined {
   if (!source || isVirtualId(source) || isBareSpecifier(source)) return undefined
 
   if (source.startsWith('.')) {
     if (!importer || isVirtualId(importer) || importer.includes('/node_modules/')) return undefined
-    return resolveExistingModule(resolve(dirname(normalizeDrivePath(importer)), source))
+    return resolveExistingModule(
+      resolve(dirname(normalizeDrivePath(importer)), source),
+      dirCache,
+      inBuild,
+    )
   }
 
   if (isAbsoluteSpecifier(source)) {
-    const resolved = resolveExistingModule(normalizeDrivePath(source))
+    const resolved = resolveExistingModule(normalizeDrivePath(source), dirCache, inBuild)
     if (resolved?.includes('/node_modules/')) return undefined
     return resolved
   }
 
   return undefined
-}
-
-function createModuleCandidates(target: string): string[] {
-  const ext = extname(target)
-  const candidates = new Set<string>([target])
-
-  const tsCounterpart = jsToTsExtension(ext)
-  if (tsCounterpart) candidates.add(target.slice(0, -ext.length) + tsCounterpart)
-
-  if (!MODULE_EXTENSIONS.includes(ext)) {
-    for (const candidateExt of MODULE_EXTENSIONS) {
-      candidates.add(`${target}${candidateExt}`)
-    }
-  }
-
-  for (const candidateExt of MODULE_EXTENSIONS) {
-    candidates.add(resolve(target, `index${candidateExt}`))
-  }
-
-  return Array.from(candidates)
 }
 
 function canonicalFileId(path: string): string {
@@ -181,4 +343,6 @@ function isFile(path: string): boolean {
 }
 
 const MODULE_RESOLUTION_CACHE_LIMIT = 50_000
+const DIRECTORY_CACHE_LIMIT = 5_000
+const IS_CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
 const MODULE_EXTENSIONS = ['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx', '.json']

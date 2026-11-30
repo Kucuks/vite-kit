@@ -17,7 +17,7 @@ describe('Nest TypeScript transform', () => {
         'export class AppService { BROKEN_SENTINEL !@ }',
         `${root}/src/app.service.ts`,
       ),
-    ).rejects.toThrow(/TS1436|TS1146|TS1109/)
+    ).rejects.toThrow(/PARSE_ERROR|TS1436|TS1146|TS1109/)
   })
 
   it('runs when consumers invoke Vite directly instead of the managed CLI', async () => {
@@ -42,8 +42,9 @@ describe('Nest TypeScript transform', () => {
     })
 
     const output = await readFile(join(root, 'dist/main.cjs'), 'utf8')
-    expect(output).toContain('__decorate')
-    expect(output).toContain('__metadata')
+    expect(output).toMatch(/__decorate|_decorate/)
+    expect(output).toMatch(/__decorateMetadata|_decorateMetadata|__metadata/)
+    expect(output).toContain('design:paramtypes')
     expect(output).not.toContain('@Injectable()')
   })
 
@@ -65,8 +66,9 @@ describe('Nest TypeScript transform', () => {
     )
     const code = getTransformedCode(transformed)
 
-    expect(code).toContain('__decorate')
-    expect(code).toContain('__metadata')
+    expect(code).toMatch(/__decorate|_decorate/)
+    expect(code).toMatch(/__decorateMetadata|_decorateMetadata|__metadata/)
+    expect(code).toContain('design:paramtypes')
     expect(code).not.toContain('@Injectable()')
   })
 
@@ -140,6 +142,40 @@ describe('Nest TypeScript transform', () => {
     const code = getTransformedCode(transformed)
 
     expect(code.startsWith("import 'reflect-metadata';\n")).toBe(true)
+  })
+
+  it('skips sourcemap generation when build.sourcemap is false', async () => {
+    const root = await createFixture()
+    const config = await resolveNestViteConfig({ root, build: { sourcemap: false } })
+    const plugin = createNestTypeScriptTransformPlugin(config)
+    const transformed = await callTransform(
+      plugin,
+      [
+        "import { Injectable } from '@nestjs/common'",
+        '@Injectable()',
+        'export class NoMapService {}',
+      ].join('\n'),
+      `${root}/src/no-map.service.ts`,
+    )
+
+    expect(transformed).not.toBeNull()
+    expect(typeof transformed === 'object' && transformed !== null && 'map' in transformed).toBe(
+      true,
+    )
+    expect((transformed as { map: unknown }).map).toBeNull()
+  })
+
+  it('skips undecorated modules that only contain @ inside scoped package imports', async () => {
+    const root = await createFixture()
+    const config = await resolveNestViteConfig({ root })
+    const plugin = createNestTypeScriptTransformPlugin(config)
+    const transformed = await callTransform(
+      plugin,
+      ["import { Logger } from '@nestjs/common'", 'export const logger = new Logger()'].join('\n'),
+      `${root}/src/logger.ts`,
+    )
+
+    expect(transformed).toBeNull()
   })
 })
 

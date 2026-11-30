@@ -118,6 +118,38 @@ describe('ChildRunner', () => {
     expect(env.value).toBe('staging-mode')
   })
 
+  it('configures NODE_COMPILE_CACHE when node_modules exists and user did not override it', async () => {
+    const root = await createFixture()
+    const readyFile = join(root, 'cache-env.json')
+    await mkdir(join(root, 'dist'), { recursive: true })
+    await mkdir(join(root, 'node_modules'), { recursive: true })
+    await writeFile(
+      join(root, 'dist/main.cjs'),
+      [
+        'const { writeFileSync } = require("node:fs")',
+        `writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify({ cache: process.env.NODE_COMPILE_CACHE }))`,
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const previous = process.env.NODE_COMPILE_CACHE
+    delete process.env.NODE_COMPILE_CACHE
+    const config = await resolveViteLinkConfig({
+      root,
+      dev: { gracefulTimeout: 50, nodeArgs: [] },
+    })
+    const runner = new ChildRunner(config)
+
+    try {
+      runner.start()
+      await waitForFile(readyFile)
+      const env = JSON.parse(await readFile(readyFile, 'utf8')) as { cache?: string }
+      expect(env.cache).toContain('.vite-link')
+    } finally {
+      await runner.stop()
+      if (previous !== undefined) process.env.NODE_COMPILE_CACHE = previous
+    }
+  })
+
   it('force-kills a child process that ignores SIGTERM', async () => {
     const root = await createFixture()
     const readyFile = join(root, 'ready.txt')

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   quality:
-    name: Node 26.8.1 on ${{ matrix.os }}
+    name: Node 26.11.1 on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -26,8 +26,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 26.8.1
+          node-version: 26.11.1
           package-manager-cache: false
+      - run: npm install --global npm@12.2.0
+
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
@@ -48,8 +50,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 26.8.1
+          node-version: 26.11.1
           package-manager-cache: false
+      - run: npm install --global npm@12.2.0
+
       - run: npm ci
       - run: npm run test:smoke:nest
 
@@ -80,8 +84,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 26.8.1
+          node-version: 26.11.1
           package-manager-cache: false
+      - run: npm install --global npm@12.2.0
+
       - run: npm ci
       - run: npm run test:smoke:nest
         env:
@@ -96,8 +102,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 26.8.1
+          node-version: 26.11.1
           package-manager-cache: false
+      - run: npm install --global npm@12.2.0
+
       - run: npm ci
       - run: npm run audit:prod
 
@@ -110,8 +118,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 26.8.1
+          node-version: 26.11.1
           package-manager-cache: false
+      - run: npm install --global npm@12.2.0
+
       - run: npm ci
       - run: npm run perf:product -- performance-ci.json
       - run: npm run perf:compare:nest -- performance-nest-comparison-ci.json

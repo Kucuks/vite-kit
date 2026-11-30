@@ -14,4 +14,16 @@ describe('RestartController close boundary', () => {
     await controller.flush()
     expect(restart).not.toHaveBeenCalled()
   })
+
+  it('cancels a pending debounced restart when flushed immediately', async () => {
+    const restart = vi.fn(async () => {})
+    const controller = new RestartController(40, restart)
+
+    controller.schedule()
+    await controller.flush()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    expect(restart).toHaveBeenCalledTimes(1)
+    await controller.close()
+  })
 })

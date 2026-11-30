@@ -22,6 +22,10 @@ export class RestartController {
 
   async flush(): Promise<void> {
     if (this.closed) return
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+    }
     if (this.running) {
       this.queued = true
       return

@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { build as viteBuild } from 'vite'
 import { collectEmittedOutputPaths, copyAssets, watchAssets } from '../../assets'
 import { clearConsole } from '../../core/console'
+import { toPosixPath } from '../../core/fs'
 import { reportDiagnostics, runDiagnostics, shouldFailDiagnostics } from '../../diagnostics'
 import { startMetadataWatcher } from '../../metadata'
 import { ChildRunner, RestartController, bindProcessShutdown } from '../../process'
@@ -30,25 +31,23 @@ export async function startDevSession(options: CliGlobalOptions): Promise<DevSes
     throw new Error(`Unsupported dev strategy: ${config.dev.strategy}`)
   }
 
-  const diagnostics = await runDiagnostics(config, viteConfig)
-  reportDiagnostics(diagnostics)
-  if (
-    shouldFailDiagnostics(diagnostics, {
-      strict: options.strict ?? false,
-      failOn: config.diagnostics.failOn,
-    })
-  ) {
-    throw new Error('Diagnostics failed')
-  }
-
+  const diagnosticsPromise = runDiagnostics(config, viteConfig)
   if (config.typecheck.dev === 'before') {
-    await runTypecheck(config)
+    const [diagnostics] = await Promise.all([diagnosticsPromise, runTypecheck(config)])
+    reportDiagnostics(diagnostics)
+    if (
+      shouldFailDiagnostics(diagnostics, {
+        strict: options.strict ?? false,
+        failOn: config.diagnostics.failOn,
+      })
+    ) {
+      throw new Error('Diagnostics failed')
+    }
   }
 
   const protectedOutputs = new Set([
     resolve(config.root, config.build.outDir, config.build.entryFileName),
   ])
-  await copyAssets(config, protectedOutputs)
   const runner = new ChildRunner(config)
   const restarter = new RestartController(config.dev.debounce, async () => runner.restart())
   const previousCliCommand = process.env.VITE_LINK_CLI_COMMAND
@@ -127,7 +126,12 @@ export async function startDevSession(options: CliGlobalOptions): Promise<DevSes
     process.env.NODE_ENV = resolveDevNodeEnv(config.dev.env.NODE_ENV, previousNodeEnv)
     nodeEnvChanged = true
 
-    const buildResult = await viteBuild({
+    const outDirGlob = `${toPosixPath(resolve(config.root, config.build.outDir))}/**`
+    const existingWatch =
+      viteConfig.build?.watch && typeof viteConfig.build.watch === 'object'
+        ? viteConfig.build.watch
+        : undefined
+    const buildPromise = viteBuild({
       ...viteConfig,
       plugins: [
         ...(viteConfig.plugins ?? []),
@@ -143,14 +147,35 @@ export async function startDevSession(options: CliGlobalOptions): Promise<DevSes
       ],
       build: {
         ...viteConfig.build,
-        watch: {},
+        watch: {
+          buildDelay: 0,
+          exclude: ['**/node_modules/**', '**/.git/**', outDirGlob],
+          ...existingWatch,
+        },
       },
     })
+
+    const [buildResult, diagnostics] = await Promise.all([
+      buildPromise,
+      config.typecheck.dev === 'before' ? Promise.resolve() : diagnosticsPromise,
+    ])
 
     if (!isRolldownWatcher(buildResult)) {
       throw new Error('Vite did not return a Rolldown watcher in dev mode')
     }
     watcher = buildResult
+
+    if (diagnostics) {
+      reportDiagnostics(diagnostics)
+      if (
+        shouldFailDiagnostics(diagnostics, {
+          strict: options.strict ?? false,
+          failOn: config.diagnostics.failOn,
+        })
+      ) {
+        throw new Error('Diagnostics failed')
+      }
+    }
   } catch (error) {
     try {
       await close()
@@ -207,22 +232,36 @@ export async function startDevSession(options: CliGlobalOptions): Promise<DevSes
 
       if (firstBuild) {
         firstBuild = false
-        try {
-          runner.start()
-          settleReady?.()
-          void runner.applicationReady.then(
-            () => settleApplicationReady?.(),
-            (error: unknown) =>
-              settleApplicationReady?.(error instanceof Error ? error : new Error(String(error))),
-          )
-        } catch (error) {
-          const startupError = error instanceof Error ? error : new Error(String(error))
-          settleReady?.(startupError)
-          settleApplicationReady?.(startupError)
-          console.error(startupError)
+        const startApp = () => {
+          if (closed) return
+          try {
+            runner.start()
+            settleReady?.()
+            void runner.applicationReady.then(
+              () => settleApplicationReady?.(),
+              (error: unknown) =>
+                settleApplicationReady?.(error instanceof Error ? error : new Error(String(error))),
+            )
+          } catch (error) {
+            const startupError = error instanceof Error ? error : new Error(String(error))
+            settleReady?.(startupError)
+            settleApplicationReady?.(startupError)
+            console.error(startupError)
+          }
+        }
+
+        if (config.assets.length > 0) {
+          void copyAssets(config, protectedOutputs).then(startApp, (error: unknown) => {
+            const assetError = error instanceof Error ? error : new Error(String(error))
+            settleReady?.(assetError)
+            settleApplicationReady?.(assetError)
+            console.error(assetError)
+          })
+        } else {
+          startApp()
         }
       } else {
-        restarter.schedule()
+        void restarter.flush().catch(console.error)
       }
     }
   })

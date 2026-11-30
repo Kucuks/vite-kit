@@ -88,6 +88,41 @@ describe('diagnostics', () => {
     expect(diagnostics.some((item) => item.code === 'NEST_SHUTDOWN_HOOKS_RECOMMENDED')).toBe(false)
   })
 
+  it('checks the entry file directly for shutdown hooks before scanning other source files', async () => {
+    const root = await createFixture()
+    await writeFile(join(root, 'src/other.ts'), 'export const other = 1\n')
+    const config = await resolveNestViteConfig(
+      { root, diagnostics: { strict: true, scanSource: false } },
+      'production',
+    )
+    const readSpy = vi.spyOn(fileSystem, 'readText')
+    try {
+      const diagnostics = await runNestConfigDiagnostics(config)
+      expect(diagnostics.some((item) => item.code === 'NEST_SHUTDOWN_HOOKS_RECOMMENDED')).toBe(
+        false,
+      )
+      expect(readSpy).toHaveBeenCalledTimes(1)
+      expect(readSpy).toHaveBeenCalledWith(config.entry)
+    } finally {
+      readSpy.mockRestore()
+    }
+  })
+
+  it('skips AST parsing for commented plain modules without dynamic imports or decorators', async () => {
+    const root = await createFixture()
+    await writeFile(
+      join(root, 'src/commented-plain.ts'),
+      [
+        "import { join } from 'node:path'",
+        '// Standard comment with type and escape \\n in string',
+        "export const contentType = join('a', 'b')",
+      ].join('\n'),
+    )
+    const config = await resolveNestViteConfig({ root, diagnostics: { strict: false } })
+    const diagnostics = await runDiagnostics(config)
+    expect(diagnostics).toEqual([])
+  })
+
   it('bounds concurrent Nest shutdown-hook source reads', async () => {
     const root = await createFixture()
     const config = await resolveNestViteConfig(

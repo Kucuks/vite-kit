@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { dirExists, ensureDir } from '../core/fs'
+import { getCompilerOptions } from '../core/tsconfig'
 import type { ResolvedViteLinkConfig } from '../types'
 
 interface CommandSpec {
@@ -11,14 +13,32 @@ interface CommandSpec {
 
 export async function runTypecheck(config: ResolvedViteLinkConfig): Promise<void> {
   const tsc = resolveTypeScriptCompiler(config.root)
+  const incrementalArgs = await resolveIncrementalArgs(config)
   await runCommand(
     tsc.command,
-    [...tsc.args, '-p', config.typecheck.tsconfig, '--noEmit'],
+    [...tsc.args, '-p', config.typecheck.tsconfig, '--noEmit', ...incrementalArgs],
     config.root,
     {
       shell: tsc.shell,
     },
   )
+}
+
+async function resolveIncrementalArgs(config: ResolvedViteLinkConfig): Promise<string[]> {
+  const compilerOptions = getCompilerOptions(config.tsconfigRaw)
+  if (
+    compilerOptions.incremental === false ||
+    typeof compilerOptions.tsBuildInfoFile === 'string'
+  ) {
+    return []
+  }
+
+  const nodeModulesDir = resolve(config.root, 'node_modules')
+  if (!(await dirExists(nodeModulesDir))) return []
+
+  const cacheDir = resolve(nodeModulesDir, '.vite-link')
+  await ensureDir(cacheDir)
+  return ['--incremental', '--tsBuildInfoFile', resolve(cacheDir, 'typecheck.tsbuildinfo')]
 }
 
 export function startTypecheckWatcher(config: ResolvedViteLinkConfig): ChildProcess | undefined {

@@ -22,12 +22,20 @@ export async function buildCommand(options: CliGlobalOptions): Promise<void> {
     throw new Error('Diagnostics failed')
   }
 
-  if (config.typecheck.build !== false) {
-    await runTypecheck(config)
+  let buildResult: Awaited<ReturnType<typeof viteBuild>>
+  if (config.typecheck.build === 'async') {
+    const [, result] = await Promise.all([runTypecheck(config), viteBuild(viteConfig)])
+    buildResult = result
+  } else {
+    if (config.typecheck.build !== false) {
+      await runTypecheck(config)
+    }
+    buildResult = await viteBuild(viteConfig)
   }
 
-  const buildResult = await viteBuild(viteConfig)
-  await validateBuildOutput(config)
+  await Promise.all([
+    validateBuildOutput(config),
+    copyAssets(config, collectEmittedOutputPaths(config, buildResult)),
+  ])
   await runMetadataGenerators(config)
-  await copyAssets(config, collectEmittedOutputPaths(config, buildResult))
 }

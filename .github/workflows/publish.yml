@@ -29,9 +29,11 @@ jobs:
           ref: v${{ inputs.version }}
       - uses: actions/setup-node@v7
         with:
-          node-version: 26.8.1
+          node-version: 26.11.1
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - run: npm install --global npm@12.2.0
+
       - run: npm ci
       - name: Verify npm supports trusted publishing
         run: >-

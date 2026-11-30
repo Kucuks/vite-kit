@@ -8,7 +8,7 @@
   <a href="https://www.npmjs.com/package/vite-link"><img alt="npm version" src="https://img.shields.io/npm/v/vite-link?color=646cff"></a>
   <a href="https://www.npmjs.com/package/vite-link"><img alt="npm downloads" src="https://img.shields.io/npm/dw/vite-link?color=646cff"></a>
   <a href="https://github.com/Kucuks/vite-link/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/Kucuks/vite-link/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Node.js support" src="https://img.shields.io/badge/Node.js-26.8.1-339933?logo=nodedotjs&logoColor=white">
+  <img alt="Node.js support" src="https://img.shields.io/badge/Node.js-26.11.1-339933?logo=nodedotjs&logoColor=white">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
@@ -57,7 +57,7 @@ Use Vite Link when a Node backend needs a repeatable build-and-restart boundary.
 
 | Dependency | Supported      | Release evidence                                                       |
 | ---------- | -------------- | ---------------------------------------------------------------------- |
-| Node.js    | `>=26.8.1 <27` | CI runs Node 26.8.1 on Windows, macOS, and Linux                       |
+| Node.js    | `>=26.8.1 <27` | CI runs Node 26.11.1 on Windows, macOS, and Linux                      |
 | Vite       | `>=8.0.0 <9`   | Packed consumers cover `8.0.0` and `8.2.2`                             |
 | TypeScript | `>=5.6.0 <7`   | Packed consumers cover `5.6.3`, `5.7.3`, `5.8.3`, `5.9.3`, and `6.0.3` |
 | Modules    | CommonJS/ESM   | Both package entry points and built application output are verified    |
@@ -331,3 +331,5 @@ Run `npm ci` and `npm run check` before opening a pull request. See the [contrib
 Report suspected vulnerabilities privately according to the [security policy](SECURITY.md).
 
 Vite Link is available under the [MIT License](LICENSE).
+
+Ortak test politikası: [Kucuks Test Standardı 1.0.1](docs/test-standardı.md). Benimsenen teknik sürüm `KUCUKS-TEST 1.0.1`; belge kabulü mevcut test uyumunun veya runtime başarısının kanıtı değildir. Güncel kullanıcı duraklatmaları geçerlidir. Bu referans komut çalıştırma veya erişim izni vermez; mevcut izin/onay/duraklatma kuralları önceliklidir. Mevcut koşucu Vitest; `npm run test:coverage`, `test/` ve `vitest.config.ts` kullanılır. Paket/Nest tüketici sınırı için mevcut packed smoke komutları korunur.

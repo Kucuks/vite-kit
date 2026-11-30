@@ -24,6 +24,13 @@ export async function runNestConfigDiagnostics(
 }
 
 async function projectUsesShutdownHooks(config: ResolvedViteLinkConfig): Promise<boolean> {
+  try {
+    const entryText = await readText(config.entry)
+    if (/enableShutdownHooks\s*\(/.test(entryText)) return true
+  } catch {
+    // Fall back to scanning the source root if the entry cannot be read directly.
+  }
+
   const files = await fg(['**/*.ts'], {
     cwd: config.sourceRoot,
     absolute: true,
@@ -41,8 +48,9 @@ async function projectUsesShutdownHooks(config: ResolvedViteLinkConfig): Promise
 
 export function runNestSourceDiagnostics(context: SourceDiagnosticContext): Diagnostic[] {
   const { file, text } = context
-  // A type-only import needs the `type` keyword. Escapes take the parser path.
-  if (!text.includes('type') && !text.includes('\\')) return []
+  // Nest constructor injection requires a decorator (`@`), a `constructor`, and a `type` import.
+  if (!text.includes('@')) return []
+  if (!text.includes('\\u') && (!text.includes('type') || !text.includes('constructor'))) return []
   const injectionNames = findTypeOnlyInjectionNames(context.sourceFile)
   if (injectionNames.length === 0) return []
   return [

@@ -210,4 +210,11 @@ describe('config resolution', () => {
     expect(context.config.mode).toBe('staging')
     expect(context.viteConfig.mode).toBe('staging')
   })
+
+  it('disables compressed gzip size reporting for backend builds', async () => {
+    const root = await createFixture()
+    const context = await createCliContext({ root }, 'build')
+
+    expect(context.viteConfig.build?.reportCompressedSize).toBe(false)
+  })
 })

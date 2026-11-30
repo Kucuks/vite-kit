@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { loadEnv, type UserConfig } from 'vite'
 import { createTsconfigPathResolverPlugin } from '../core/alias'
-import { matchesPattern } from '../core/match'
+import { createPatternMatcher, matchesPattern } from '../core/match'
 import type { ResolvedViteLinkConfig } from '../types'
 import { looksLikeSecretName } from '../core/env-policy'
 
@@ -34,14 +34,7 @@ export function createViteInlineConfig(
       createTsconfigPathResolverPlugin(config.tsconfigRaw, config.tsconfig),
       ...(options.includeAdapterPlugins === false
         ? []
-        : config.adapters.flatMap(
-            (adapter) =>
-              adapter.plugins?.({
-                ...config.originalOptions,
-                root: config.root,
-                adapters: config.adapters,
-              }) ?? [],
-          )),
+        : config.adapters.flatMap((adapter) => adapter.plugins?.(config) ?? [])),
     ],
     appType: 'custom',
     resolve: {
@@ -60,18 +53,24 @@ export function createViteInlineConfig(
       sourcemap: config.build.sourcemap,
       minify: config.build.minify,
       target: config.build.target,
+      reportCompressedSize: false,
       rolldownOptions: bundlerOptions,
     },
   }
 }
 
 export function createExternalPredicate(config: ResolvedViteLinkConfig) {
+  const isExcluded = createPatternMatcher(config.external.exclude)
+  const isNoExternal = createPatternMatcher(config.external.noExternal)
+  const isAlwaysExternal = createPatternMatcher(config.external.alwaysExternal)
+  const isIncluded = createPatternMatcher(config.external.include)
+
   return (id: string): boolean => {
     if (id.startsWith('.') || id.startsWith('/') || id.startsWith('\0')) return false
-    if (matchesPattern(id, config.external.exclude)) return false
-    if (matchesPattern(id, config.external.noExternal)) return false
-    if (matchesPattern(id, config.external.alwaysExternal)) return true
-    if (matchesPattern(id, config.external.include)) return true
+    if (isExcluded(id)) return false
+    if (isNoExternal(id)) return false
+    if (isAlwaysExternal(id)) return true
+    if (isIncluded(id)) return true
     return false
   }
 }

@@ -25,11 +25,12 @@ export async function resolveViteLinkConfig(
   const root = resolve(options.root ?? process.cwd())
   const entry = resolve(root, options.entry ?? 'src/main.ts')
   const preferredTsconfig = resolve(root, options.tsconfig ?? 'tsconfig.build.json')
-  const tsconfigPath = (await fileExists(preferredTsconfig))
-    ? preferredTsconfig
-    : resolve(root, 'tsconfig.json')
+  const [preferredExists, packageInfo] = await Promise.all([
+    fileExists(preferredTsconfig),
+    readNearestPackageJson(root),
+  ])
+  const tsconfigPath = preferredExists ? preferredTsconfig : resolve(root, 'tsconfig.json')
   const tsconfig = await readTsconfig(tsconfigPath)
-  const packageInfo = await readNearestPackageJson(root)
 
   const config: ResolvedViteLinkConfig = {
     root,

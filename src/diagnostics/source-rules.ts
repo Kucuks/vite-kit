@@ -77,12 +77,10 @@ function runCoreSourceDiagnostics(context: SourceDiagnosticContext): Diagnostic[
 }
 
 function mayHaveDynamicImport(text: string): boolean {
-  if (!text.includes('import') && !text.includes('\\')) return false
-  // Comments can separate the keyword and `(`; escapes can spell the keyword.
-  // Let the parser handle those cases, including imports inside template expressions.
-  return (
-    /\bimport\s*\(/.test(text) || text.includes('/*') || text.includes('//') || text.includes('\\')
-  )
+  if (text.includes('\\u')) return true
+  if (!text.includes('import')) return false
+  // Match `import(` as well as `import /* ... */ (` and `import // ...\n (`.
+  return /\bimport\s*(?:\(|\/[/*])/.test(text)
 }
 
 function hasNonLiteralDynamicImport(source: ts.SourceFile): boolean {

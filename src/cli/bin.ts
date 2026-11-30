@@ -2,10 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { cac } from 'cac'
 import pc from 'picocolors'
-import { buildCommand } from './commands/build'
-import { devCommand } from './commands/dev'
-import { diagnosticsCommand } from './commands/diagnostics'
-import { metadataCommand } from './commands/metadata'
+import type { CliGlobalOptions } from './context'
 
 const packageMetadata = readPackageMetadata()
 const cli = cac(packageMetadata.name)
@@ -20,14 +17,30 @@ function withGlobalOptions(command: ReturnType<typeof cli.command>) {
 
 withGlobalOptions(
   cli.command('dev', 'Start Vite build watcher and managed child-process runner'),
-).action(run(devCommand))
+).action(
+  run(async (options: CliGlobalOptions) => {
+    const { devCommand } = await import('./commands/dev')
+    await devCommand(options)
+  }),
+)
 
-withGlobalOptions(cli.command('build', 'Production build')).action(run(buildCommand))
+withGlobalOptions(cli.command('build', 'Production build')).action(
+  run(async (options: CliGlobalOptions) => {
+    const { buildCommand } = await import('./commands/build')
+    await buildCommand(options)
+  }),
+)
 withGlobalOptions(cli.command('diagnostics', 'Run Vite Link diagnostics')).action(
-  run(diagnosticsCommand),
+  run(async (options: CliGlobalOptions) => {
+    const { diagnosticsCommand } = await import('./commands/diagnostics')
+    await diagnosticsCommand(options)
+  }),
 )
 withGlobalOptions(cli.command('metadata', 'Run configured metadata generator commands')).action(
-  run(metadataCommand),
+  run(async (options: CliGlobalOptions) => {
+    const { metadataCommand } = await import('./commands/metadata')
+    await metadataCommand(options)
+  }),
 )
 
 cli.help()

@@ -189,7 +189,11 @@ try {
   await rm(join(projectRoot, 'dist'), { recursive: true, force: true })
   await run('npm', ['exec', '--', 'vite', 'build'], projectRoot)
   const directBuild = await readFile(join(projectRoot, 'dist/main.cjs'), 'utf8')
-  if (!directBuild.includes('__decorate') || !directBuild.includes('__metadata')) {
+  if (
+    !directBuild.includes('__decorate') ||
+    (!directBuild.includes('__metadata') && !directBuild.includes('__decorateMetadata')) ||
+    !directBuild.includes('design:paramtypes')
+  ) {
     throw new Error('Direct Vite build did not run the Nest decorator adapter')
   }
   await verifyServer(projectRoot, port, 'direct Vite build')

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { build } from 'vite'
 import { resolveViteLinkConfig } from '../src/config/defaults'
 import { createViteInlineConfig } from '../src/config/vite'
+import { createPatternMatcher } from '../src/core/match'
 import { createFixture } from './helpers'
 
 describe('dependency externalization', () => {
@@ -39,6 +40,17 @@ describe('dependency externalization', () => {
     expect(output).toMatch(/require\(["']external-lib["']\)/)
     expect(output).toContain('bundled-marker')
     expect(output).not.toMatch(/require\(["']bundled-lib["']\)/)
+  })
+
+  it('matches exact packages, subpaths, and regex patterns in createPatternMatcher', () => {
+    const match = createPatternMatcher(['@nestjs/common', 'lodash', /^@internal\/.*/])
+
+    expect(match('@nestjs/common')).toBe(true)
+    expect(match('@nestjs/common/decorators')).toBe(true)
+    expect(match('@nestjs/common-extra')).toBe(false)
+    expect(match('lodash/fp/map')).toBe(true)
+    expect(match('@internal/auth')).toBe(true)
+    expect(match('rxjs')).toBe(false)
   })
 })
 

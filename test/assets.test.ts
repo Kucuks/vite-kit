@@ -23,6 +23,26 @@ describe('asset pipeline', () => {
     expect(copied).toContain('type Query')
   })
 
+  it('skips overwriting unchanged targets and re-copies modified assets', async () => {
+    const root = await createFixture()
+    await mkdir(join(root, 'src/schema'), { recursive: true })
+    const source = join(root, 'src/schema/app.graphql')
+    const target = join(root, 'dist/schema/app.graphql')
+    await writeFile(source, 'type Query { v: Int }')
+
+    const config = await resolveViteLinkConfig({
+      root,
+      assets: [{ include: ['src/**/*.graphql'], base: 'src' }],
+    })
+
+    await copyAssets(config)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    await writeFile(source, 'type Query { v: String }')
+    await copyAssets(config)
+
+    expect(await readFile(target, 'utf8')).toBe('type Query { v: String }')
+  })
+
   it('rejects two asset sources that map to the same output target', async () => {
     const root = await createFixture()
     await mkdir(join(root, 'src/first'), { recursive: true })
